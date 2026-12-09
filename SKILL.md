@@ -101,10 +101,11 @@ description: "LibTV-style infinite canvas node workflow in a Muse Space for AI s
 - 种子布局按流水线从左到右：脚本 → 角色资产（分组）→ 镜头 → 音频 → 成片 → 封面；连线表示上下游和快照链。
 - 示例画布见 `templates/example-board.json`（虚构占位项目，可直接改）。
 
-## 播放与上传：两条硬规则
+## 播放、上传与打字：三条硬规则
 
 - **播放**：整文件下载到内存再播（fetch → Blob → object URL），不要边下边播；节点上只放封面，点开在缩放层之外开全屏播放器；被点的视频优先下载，后台预取按从小到大排、为播放让路；下载失败给明确的重试，不要静默回落到流式；播放器显示已播时间和卡顿次数。
 - **上传**：blob 存成公开的（`put(..., {public: true})` + head 校验 + `getUrl(key, {public: true})`）；节点存 `mediaBlobKey`；`getCanvas` / `createCanvas` 给每个已上传节点重发新的公开 URL；展示时走与动作相同的同源通道取回、转内存 object URL 再显示；加载失败重试两次（带 cache-busting），然后显示重试/重新上传，不要显示破图。
+- **输入法打字**：节点里所有由画布状态驱动的文本框（生图/视频提示词、失败原因、检查器标题/正文）必须对 IME 安全——拼音等组合输入期间只更新本地草稿，绝不写画布状态（否则每次组合更新都整板重渲染、打断输入法会话，拼音碎片会堆叠成 `ggegei给ccacancan…参考图` 这样的乱码）；在 compositionend、非组合编辑或失焦时才提交到画布，外部值变化（上游重拼、撤销、切换选中）在未聚焦时同步进来。
 
 ## 故障排查
 
@@ -116,6 +117,7 @@ description: "LibTV-style infinite canvas node workflow in a Muse Space for AI s
 | 写回被旧状态覆盖 | `saveCanvas` 的防御合并是否生效；过期客户端不要整板保存覆盖 |
 | 画布卡顿 | 视频节点是不是同时挂了多个解码器；改封面 + 全屏播放器 + 整文件预加载 |
 | 拼接后时长不对 | 每段生成后先 ffprobe 核对实际时长/帧率再算裁剪帧数；拼接前统一分辨率/帧率 |
+| 节点里打中文出拼音乱码 | 文本框是不是受控于画布状态、组合输入期间就写状态；改成本地草稿 + compositionend 才提交（见上面打字硬规则） |
 
 ## 边界与限制
 
