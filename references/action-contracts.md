@@ -1,4 +1,4 @@
-# 动作契约：全部 17 个服务端动作
+# 动作契约：全部 23 个服务端动作
 
 画布是 fullstack Space：React 客户端 + 类型化服务端动作 + 数据库 + blob 存储。下面是全部动作的描述和请求 schema（2026-12-09 生产环境实测）。动作名不区分大小写；文件类参数传 `{"$file": "<path>"}`，不要传 base64。
 
@@ -87,9 +87,57 @@
 { "key": "uploads/…png"}
 ```
 
+## 媒体副本与预览（动作通道兜底）
+
+有些用户外壳拒绝直接加载 blob 文件（fetch、直连、刷新都失败），所以服务端另存一份媒体副本和小尺寸预览，加载器走动作通道取回。`media_copies` 表存完整副本，`media_previews` 表存预览。
+
+### storeMediaCopy — 给一个 blob key 存完整副本
+
+```json
+{ "key": "uploads/…png", "dataBase64": {"$file": "/path/to/file.png"}, "mimeType": "image/png"}
+```
+
+同时把 blob 重新存为公开的。给媒体副本不存在的老节点补副本用。
+
+### getMediaData — 按 blob key 取副本（分块）
+
+```json
+{ "key": "uploads/…png", "offset": 0, "limit": 1000000}
+→ { "dataBase64": "…本块…", "totalLength": 1234567 }
+```
+
+没有副本时 `dataBase64` 为 null。调用方按 `offset += chunk` 反复取，直到拼满 `totalLength`。加载器顺序：blob URL → 动作通道副本字节（`getMediaData`）→ 刷新 URL → 直连。
+
+### storeMediaPreview — 给一个 blob key 存小尺寸预览
+
+```json
+{ "key": "uploads/…png", "dataBase64": {"$file": "/path/to/preview.jpg"}, "mimeType": "image/jpeg"}
+```
+
+预览是下采样 JPEG（约 720px 宽；视频取一帧截图）。节点预览在用户外壳里走动作通道加载这个预览；没有预览时预览加载失败。
+
+### getMediaPreview — 按 blob key 取预览
+
+```json
+{ "key": "uploads/…png"}
+→ { "dataBase64": "…", "mimeType": "image/jpeg" }
+```
+
+没有预览时 `dataBase64` 为 null。
+
+### backfillMediaCopies — 补齐缺失的副本和预览
+
+```json
+{}
+```
+
+找出缺动作通道副本或小预览的媒体文件，逐个请主聊天的 Muse 从原文件补（完整副本走 `storeMediaCopy`，预览用 ffmpeg 截图 + `storeMediaPreview`）；全部齐了就是空操作。
+
+注意：审计探针能加载不代表用户的壳里能加载——修完必须让用户亲口确认，不要自己宣布修好了。
+
 ## 生成：推送
 
-三个推送动作结构相同：把任务交给分离的 agent（`ctx.agent.spawnTask`），每个请求有去重 key；agent 的最终汇报回到主聊天。**推送在真实使用里尚未验证**；失败时节点回滚到已请求并显示错误，不静默改走轮询。
+三个推送动作结构相同：把任务交给分离的 agent（`ctx.agent.spawnTask`），每个请求有去重 key；agent 生成后直接调 `complete*` 写回节点。**推送已在真实使用里验证**（2026-12-10：视频、图片推送都实际生成并写回）；每次推送在节点上存收据（任务 handle、时间、尝试次数），画布定期用 `checkGenerationPush` 查生成中节点的推送是否还活着，死了自动重推最多 3 次，节点上有手动「重新推送」；失败时节点回滚到已请求并显示错误，不静默改走轮询。**但生成任务的完成汇报不会回到主聊天**——主聊天的 Muse 只能去读画布才知道结果。
 
 ### submitGenerationRequest — 推送视频生成请求
 
@@ -108,6 +156,7 @@
 - `references[].kind`：`image` | `genImage` | `video` | `audio` | `script` | `text` | `merge`；最多 20 个。
 - `durationSec` 1–60；`prompt` 最长 20,000 字符；`requestText` 最长 40,000 字符。
 - agent 的 `expectsAction` 是 `completeGenerationRequest`；生成约束写进任务消息：短视频工作流、原生 720p、每条请求最多 6 次生成。
+- 如果视频节点设置了首帧（`firstFrameNodeId`），请求文本里单独列「首帧参考图（首帧锁定）」段：首帧图作图生视频主图，第 1 帧必须与首帧图完全一致；提示词开头自动加锁定句；其他参考图只作辅助。另有 `checkGenerationPush` 动作：画布定期用它查生成中节点的推送是否还活着；`dead=true` 表示推送没到或已结束且未写回，客户端重推同一请求，不要无限等。
 
 ### submitImageRequest — 推送生图请求
 

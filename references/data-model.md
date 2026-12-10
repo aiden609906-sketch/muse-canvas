@@ -43,6 +43,8 @@
   "versions": [                 // 旧版历史：替换成片/成图时旧版推进这里，可恢复
     { "mediaUrl": "…", "mediaBlobKey": "…", "title": "…", "at": "…" }
   ],
+  "firstFrameNodeId": "image-…", // 视频节点：首帧来源节点 id（连到首帧锚点的图片/genImage）；无首帧时为 null
+  "promptHeight": 435,        // 视频/生图提示词框高度（px），按节点保存；双击恢复默认
   // —— 只出现在成片节点（merge）——
   "mergeOrder": ["video-a", "video-b"]  // 拼接顺序（节点 id 列表）；缺省为连线建立先后
 }
@@ -73,6 +75,7 @@
 ### 连线规则
 
 - 视频节点接受上游：脚本/文本（台词与指令）、图片/`genImage`（角色参考）、上一个视频（尾帧接续）、音频（配音参考）。
+- 视频节点的首帧锚点只接受图片/`genImage`；一条视频节点最多一条首帧边（`targetHandle: "firstFrame"`，节点存 `firstFrameNodeId`）。
 - 生图节点只接受：图片/`genImage`（原始参考）、文本/脚本（指令）。
 - 成片节点只接受：`video` / `merge`。
 - 不合规的连线，客户端拒绝并提示原因；服务端同样校验。
@@ -80,10 +83,10 @@
 ## Edge（边）
 
 ```jsonc
-{ "id": "e1", "from": "script", "to": "video-shot1" }
+{ "id": "e1", "from": "script", "to": "video-shot1", "targetHandle": "firstFrame" }
 ```
 
-`from` → `to` 表示上游 → 下游。成片节点的拼接顺序默认按边的建立先后。
+`from` → `to` 表示上游 → 下游。成片节点的拼接顺序默认按边的建立先后。`targetHandle` 为 `"firstFrame"` 时表示这条边是首帧锁定边（`from` 必须是图片/`genImage` 节点，`to` 是视频节点）；其余边不填这个字段。一条视频节点最多一条首帧边。
 
 ## Group（分组）
 
