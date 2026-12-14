@@ -1,120 +1,106 @@
-# 数据模型：board JSON
+# 数据模型：表与画布 JSON
 
-画布的状态就是一份 board JSON：`nodes` / `edges` / `groups`。服务端每画布存一行，模板存一份节点子集。字段只增不改：新功能只加可选字段，旧画布不做迁移也能打开。
+规格对应 2026-12-14.2 版行为。媒体文件只存 blob 存储，数据库与画布 JSON 里只存 blobKey 与元数据，绝不存媒体字节、直连地址或账号信息。
 
-## 顶层
+## 数据库表（Drizzle / SQLite）
 
-```jsonc
+### projects
+
+| 列 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | integer PK autoincrement | 项目 id |
+| `name` | text, default `未命名项目` | 项目名 |
+| `canvas_json` | text, default `{}` | 整包画布状态 JSON（见下） |
+| `version` | integer, default 1 | 画布版本号，每次保存递增；客户端用它判断服务端是否有更新，避免本地未保存编辑被生成回写覆盖或反之 |
+| `active` | integer 0/1 | 当前激活项目 |
+| `updated_at` | timestamp_ms | 更新时间 |
+
+### chat_messages
+
+| 列 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | integer PK | |
+| `role` | `user` / `assistant` | |
+| `content` | text | 消息全文（文本成果默认只在这里，不落画布节点） |
+| `session_id` | text, default `default` | Agent 多会话隔离；历史查询必须按 session 精确取，不要先截断再跨会话过滤 |
+| `created_at` | timestamp_ms | |
+
+### usage_log
+
+| 列 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | integer PK | |
+| `kind` | text | 用量类型（image / video / agent / merge 等） |
+| `label` | text | 人读标签（如「生图：<提示词摘要>」） |
+| `cost` | integer | 本画布计价单位（估算口径，如生图 10、生视频 60） |
+| `created_at` | timestamp_ms | |
+
+### balance_snapshot
+
+周额度已用百分比、重置时间标签、额外额度标签/百分比、是否有订阅、更新时间。账号真实余额无接口时，这里只存可得的快照信息；顶部显示必须标注估算，不折算伪造单一总数。
+
+## 画布 JSON（projects.canvas_json）
+
+顶层字段（缺省时客户端补默认值，导入旧 JSON 时同样补齐）：
+
+```json
 {
-  "nodes": [ /* Node */ ],
-  "edges": [ /* Edge */ ],
-  "groups": [ /* Group */ ]
+  "nodes": [],
+  "edges": [],
+  "presets": [],
+  "skills": [],
+  "background": "dots",
+  "materialCandidates": [],
+  "materialQuery": "",
+  "sessionStates": [],
+  "longVideoProject": null
 }
 ```
 
-服务端另有画布元数据（不放在 board JSON 里）：`id`（整数）、`name`（最长 60 字符）、`created_at` / `updated_at`。
+- `background`：`dots` / 网格 / 空白。
+- `presets`：提示词库预设。
+- `skills`：用户自建 Skill（`{id, name, content}`），与内置 15 个合并呈现；服务端与客户端内置文案保持同步。
+- `materialCandidates` / `materialQuery`：找素材候选（来源、类型、缩略图 blobKey、出处标注），在 Agent 面板以卡片呈现，点选插入画布。
+- `sessionStates`：按 sessionId 的项目状态（主题、主体类型、已选方案、剧本/分镜全文、角色名单含名/物种/设定/资产节点 id、场景、阶段），新会话/新项目才重置，随项目走。
+- `longVideoProject`：长视频进度（脚本/分镜表/资产/分段节点 id、批次、状态、sessionId），「继续」续推与查重都靠它；同画布多片并存时按分镜表连通分量过滤分段。
 
 ## Node（节点）
 
-```jsonc
-{
-  "id": "node-abc123",          // 字符串，唯一；种子节点可用短固定 id
-  "type": "text",               // text | script | image | audio | video | genImage | merge
-  "x": 0, "y": 150,             // 画布坐标
-  "w": 340, "h": 390,           // 节点尺寸
-  "title": "脚本 · 示例第一集",
-  "body": "……",                 // 文本/脚本正文；媒体节点可为空
-  "meta": "竖屏 9:16",          // 副标题：时长、说明等，如 "7.9s"、"25.5s · 720×1280 原生"
-  "mediaKey": null,             // 种子媒体 key（如 "seed-shot1"），运行时上传的为 null
-  "mediaUrl": null,             // 运行时媒体 URL；种子为 null（服务端按 mediaKey 解析）
-  "posterKey": null,            // 视频封面 key（如 "poster-shot1"），无则用成片首帧
-  "mediaBlobKey": null,         // 上传文件的 blob key（如 "uploads/…png"），服务端重发 URL 用
-  // —— 以下只出现在生成类节点（video / genImage / merge）——
-  "prompt": "……",               // 可编辑的生成提示词（视频：按上游拼好；生图：指令）
-  "durationSec": 10,            // 视频：5 或 10；成片节点不填
-  "aspectRatio": "9:16",        // 视频：9:16 / 16:9 / 1:1 / 4:5；生图：auto / 9:16 / 16:9 / 1:1 / 4:5 / 3:4
-  "genStatus": "done",          // 待生成 | 已请求 | 生成中 | 已完成 | 生成失败
-                                 // 内部值：idle | requested | generating | done | failed
-  "genTaskId": "gen-…",         // 任务 ID；视频 gen-…，生图 img-…，拼接与视频共用 gen-…
-  "genRequestedAt": "2026-12-09T07:33:15.519Z",
-  "genError": null,             // 失败原因（字符串），成功时为 null
-  "genRequestText": "……",       // 完整请求文本：任务 ID、画布/节点 ID、提示词、上游输入、写回说明
-  "sourceKind": "ai",           // ai（AI 生成）| uploaded（已上传）
-  "versions": [                 // 旧版历史：替换成片/成图时旧版推进这里，可恢复
-    { "mediaUrl": "…", "mediaBlobKey": "…", "title": "…", "at": "…" }
-  ],
-  "firstFrameNodeId": "image-…", // 视频节点：首帧来源节点 id（连到首帧锚点的图片/genImage）；无首帧时为 null
-  "promptHeight": 435,        // 视频/生图提示词框高度（px），按节点保存；双击恢复默认
-  // —— 只出现在成片节点（merge）——
-  "mergeOrder": ["video-a", "video-b"]  // 拼接顺序（节点 id 列表）；缺省为连线建立先后
-}
-```
+6 类：`text` / `image` / `video` / `audio` / `config`（生成配置）/ `group`（分组）。旧类型节点打开时自动过滤，不报错、不丢其他节点。
 
-### 各类型必填/可选
+通用字段（命名以实现为准，语义必须齐全）：
 
-| 字段 | text/script | image/audio | video | genImage | merge |
-| --- | --- | --- | --- | --- | --- |
-| id/type/x/y/w/h/title | 必填 | 必填 | 必填 | 必填 | 必填 |
-| body | 正文 | 可空 | 可空 | 可空 | 可空 |
-| meta | 可空 | 时长等 | 时长等 | 可空 | 总时长 |
-| mediaKey/mediaUrl/posterKey/mediaBlobKey | — | 媒体用 | 媒体用 | 媒体用 | 媒体用 |
-| prompt/durationSec/aspectRatio/genStatus/genTaskId/genRequestedAt/genError/genRequestText/sourceKind/versions | — | — | 必填（生成类） | 必填（生成类） | 生成类字段复用（无 durationSec） |
-| mergeOrder | — | — | — | — | 必填 |
+| 字段 | 说明 |
+| --- | --- |
+| `id` | 节点唯一 id（生成型 id；标题可重复，引用一律按 id，禁止按标题匹配） |
+| `type` | 节点类型 |
+| `title` | 显示标题（可重复、自动生成如「图片1」——注意与 @编号命名撞车，见 lessons） |
+| `x`, `y`, `w`, `h` | 画布坐标与尺寸；节点按 z 序渲染 |
+| `prompt` | 生成提示词（图片/视频节点）；最终实际传入的提示词要写回这里可核对 |
+| `blobKey` / `posterKey` | 媒体与海报的 blob key；渲染地址由服务端按 key 发放，不存死直连 URL |
+| `status` | 生成状态：idle / generating / failed 等；生成中覆盖层与失败角标在常态也显示 |
+| `genInfo` | 最近一次生成记录：实际带入的参考图、首尾帧、清晰度口径、接力来源、模板注入说明 |
+| `refFirst` / `refLast` | 首帧/尾帧选定的**节点 id**（不是标题、不是 @编号）；与参考行解耦存储 |
+| `camera` | 运镜选择，默认「无」；为「无」时生成不注入运镜句 |
 
-### 生成字段的状态机
+要点：
 
-```
-待生成 (idle) → 已请求 (requested) → 生成中 (generating) → 已完成 (done)
-                                        ↘ 生成失败 (failed) → 重试 → 已请求
-```
-
-- 旧节点没有生成字段时，按有无媒体推断：有媒体 → 已完成 + 来源按种子/上传推断；无媒体 → 待生成。
-- 复制节点或盖模板时，重置进行中的生成任务：副本永不共享任务 ID。
-- 种子里的镜头/成片节点标记为已完成 + AI 生成。
-
-### 连线规则
-
-- 视频节点接受上游：脚本/文本（台词与指令）、图片/`genImage`（角色参考）、上一个视频（尾帧接续）、音频（配音参考）。
-- 视频节点的首帧锚点只接受图片/`genImage`；一条视频节点最多一条首帧边（`targetHandle: "firstFrame"`，节点存 `firstFrameNodeId`）。
-- 生图节点只接受：图片/`genImage`（原始参考）、文本/脚本（指令）。
-- 成片节点只接受：`video` / `merge`。
-- 不合规的连线，客户端拒绝并提示原因；服务端同样校验。
+- **引用按 id、显示按标题**：@编号（图片1/图片2…）是按连线顺序临时编的显示编号，与节点标题无关；任何存储与生成映射都用节点 id。把编号当标题或把标题当编号都会选错图。
+- **参考行**：某节点的参考行 = 连入它的上游节点按连线顺序的序列；@候选、角标编号、生成映射共用同一序列（`buildMentionRefs` 一类函数单一数据源）。
+- **分组**：成员 id 列表；移动与整理时分组+成员为整体单元，内部相对位置不变。
+- **生成配置节点**：汇总上游文本与图片参数，批量生图/生文本；上游图片经视觉分析并入批量提示词是该节点的既定语义（与图生图节点「真实图片输入」不同，不要混淆）。
 
 ## Edge（边）
 
-```jsonc
-{ "id": "e1", "from": "script", "to": "video-shot1", "targetHandle": "firstFrame" }
-```
+`{id, from, to}`，方向为上游 → 下游。连线可点选删除；断开连线只断参考关系，不清除已选定的首帧/尾帧（`refFirst`/`refLast` 独立存储）。整理布局按边做分层：连通分量分块、最长路径定列、列内重心排序减交叉、孤立单元排在工作流下方。
 
-`from` → `to` 表示上游 → 下游。成片节点的拼接顺序默认按边的建立先后。`targetHandle` 为 `"firstFrame"` 时表示这条边是首帧锁定边（`from` 必须是图片/`genImage` 节点，`to` 是视频节点）；其余边不填这个字段。一条视频节点最多一条首帧边。
+## 状态与一致性规则
 
-## Group（分组）
+- 画布保存带 `version`；服务端生成回写与客户端本地编辑并发时，以版本号判定新旧，生成完成回写不得被本地未保存状态覆盖丢失（「生成完不显示」的根因之一）。
+- 生成状态机：发起 → generating（节点显示进度/等待秒数）→ 成功落媒体 + genInfo + 用量流水 / 失败置错误可重试；成败都落对话回执（Agent 链路）。
+- 长视频分段状态随 `longVideoProject` 持久化；失败段 blocked 并说明，不静默跳过；本批齐后自动合成，多批先合本批再合总片。
+- 用量流水在生成/合成成功时记账；重复合成同组片段命中已有节点时不重复记账、不重复合成。
 
-```jsonc
-{
-  "id": "g-refs",
-  "title": "角色资产",
-  "x": 405, "y": 25, "w": 470, "h": 835,
-  "nodeIds": ["image-sheet", "image-main"]
-}
-```
+## 导入导出
 
-分组是画布上的视觉框 + 标题，不改变连线语义；框选多节点可以存为模板。
-
-## 模板（templates 表）
-
-- 一行一个模板：`name` + `data`（一段 board JSON 子集：nodes/edges/groups）。
-- 新建画布可以从模板开始；模板里的进行中任务全部重置。
-- `listTemplates` 按最新在前；`deleteTemplate` 按 id 删除。
-
-## 种子布局模式
-
-种子画布按流水线从左到右排（示例见 `templates/example-board.json`）：
-
-```
-脚本 → 角色资产（分组：三视图 + 主图）→ 镜头 1…n → 音频（音效 + 配音）→ 成片 → 封面
-```
-
-- 脚本节点在最左，写清分镜和台词；旁边放一个文本节点记已知瑕疵和待确认项。
-- 镜头之间连线表示快照链（上一个镜头的尾帧是下一个镜头的首帧）；音频连进对应的镜头或成片；成片连向封面。
-- 种子媒体用 `mediaKey` 引用构建时打进客户端的轻量衍生文件（见 `seed-guide.md`），运行时上传的媒体用 `mediaBlobKey` + `mediaUrl`。
+项目可导出/导入 JSON（画布 JSON + 项目名）。导入时补齐缺省字段、过滤旧类型节点、媒体 blobKey 若在目标空间不存在则节点显示缺失态而不是整包导入失败。示例见 `templates/example-board.json`（虚构内容，mediaKey 为占位）。

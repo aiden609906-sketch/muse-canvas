@@ -1,262 +1,83 @@
-# 动作契约：全部 23 个服务端动作
+# 动作契约：服务端 actions
 
-画布是 fullstack Space：React 客户端 + 类型化服务端动作 + 数据库 + blob 存储。下面是全部动作的描述和请求 schema（2026-12-09 生产环境实测）。动作名不区分大小写；文件类参数传 `{"$file": "<path>"}`，不要传 base64。
+规格对应 2026-12-14.2 版。原始 19 个动作来自首版源码清单；`completeImageNode` 与 `extractVideoFrame` 为后续修复轮新增，契约按已验证行为描述。动作名在平台清单中以小写呈现（如 `mergevideos`），代码内为 camelCase（如 `mergeVideos`），是同一动作。
 
-## 画布管理
+通用约定：
 
-### listCanvases — 列出全部画布
+- 所有动作经平台 RPC 调用，参数用 zod schema 校验；写操作落库后客户端刷新画布。
+- 媒体只以 blobKey 引用；动作返回的渲染地址是临时地址，客户端不得把直连地址当长期引用存回画布。
+- 生成类动作真实消耗额度并记 `usage_log`；失败返回可读中文错误（分型：通道未确认 / 数据不完整 / 文件不存在 / 解码失败带错误码），不甩英文平台报错给用户。
+- 响应未确认（通道丢响应）时，客户端必须先用 `getState` 核实真实结果再下结论；服务端写操作尽量幂等（同组片段合成去重、资产查重）。
 
-```json
-{}
-→ { "canvases": [{ "id": 1, "name": "示例第一集", "nodeCount": 12, "updatedAt": "…"}]}
-```
+## 画布与项目
 
-首次打开且表空时，服务端播种一次种子画布；之后永不重写用户编辑。
+### getState
+返回全部项目概要、当前项目画布 JSON、聊天记录（按会话）、用量。客户端打开画布与「未确认结果核实」都靠它。返回须含构建版本戳供顶栏显示。
 
-### getCanvas — 取一张画布的 board JSON
+### saveCanvas
+保存当前项目画布 JSON 并递增 `version`。并发回写以 version 判定，生成回写不被本地旧状态覆盖。
 
-```json
-{ "id": 1}
-→ { "id": 1, "name": "示例第一集", "data": "{ \"nodes\": […], \"edges\": […], \"groups\": […]}"}
-```
+### createProject / switchProject / deleteProject
+新建（可带导入的画布 JSON 与项目名）/ 切换激活项目 / 删除项目。切换与删除不影响其他项目数据。
 
-返回的 `data` 是 board JSON 字符串（见 `data-model.md`）。调用时顺带给每个已上传节点重发新的公开媒体 URL。
+### clearChat
+清空当前会话聊天记录（按 sessionId），不动车画布与项目状态之外的资产。
 
-### saveCanvas — 保存整板
+## 上传与媒体通道
 
-```json
-{ "id": 1, "data": "{…board JSON…}"}
-```
+### uploadAsset
+上传图片/视频/音频（base64 → blob 存储，记录 contentType），返回 blobKey。节点内上传是真替换该节点媒体。
 
-- `data` 最长 2,000,000 字符。
-- **防御合并**：过期客户端的“生成中”不能覆盖同一任务的已完成/失败写回。
+### getMediaChunk
+按 blobKey 分块读媒体原始字节，供播放与图片兜底通道。**只允许读当前项目节点或素材候选实际引用的 blobKey**，防任意读。客户端以 1MB 块、3 路并行取数拼 Blob；进度感知停滞（90 秒无新数据才判停滞）与断点续传在客户端实现，服务端只需支持按偏移读块。
 
-### createCanvas — 新建画布
+### insertMaterials
+把找素材候选（资产库/项目节点/网络图片）插入画布为普通图片/视频/音频/文本节点，标注来源；插入后走既有连线生成流程。
 
-```json
-{ "name": "新画布", "mode": "blank" | "copy" | "template",
-"sourceId": 1, // mode=copy 时：被复制的画布 id
-"templateId": 1} // mode=template 时：模板 id
-```
+## 生成
 
-### renameCanvas / deleteCanvas / resetCanvas
+### generateImage
+图片节点生图/图生图。连入参考图按**连线顺序作为真实图片输入**传入（图1、图2…），提示词中的图号按顺序解析；无参考图走纯文生图。带参考图时经后台任务 + 图片生成工具真实图片入口执行，完成后 `completeImageNode` 写回。支持比例、上传替换、重新生成；三视图类提示词确定性注入版式模板，最终提示词写回节点并在 genInfo 注明。记用量（如 10/次）。
 
-```json
-{ "id": 1, "name": "新名字"} // renameCanvas
-{ "id": 1} // deleteCanvas：最后一张画布不能删
-{ "id": 1} // resetCanvas：恢复种子布局，保留画布名字
-```
+### completeImageNode（后续新增）
+后台图片生成完成写回：按节点 id 落媒体 blobKey、状态、genInfo 与用量。写回须与画布 version 协调，不被本地未保存编辑覆盖。
 
-## 模板
+### requestVideo
+视频节点生成。入参含提示词、运镜（默认「无」，为无不注入运镜句）、时长（约 10 秒）、清晰度口径（1080p 仅提示词约束并标注）、首帧/尾帧节点 id、参考图节点 id 列表（按引用序列顺序）。服务端把首尾帧与参考图落为本地参考图文件真实传入原生视频生成；连线图片不自动成首帧。经后台任务生成，`completeVideoNode` 写回。记用量（如 60/次）。
 
-### saveTemplate — 框选节点存为模板
+### completeVideoNode
+视频生成完成写回节点媒体、状态、genInfo、用量。若节点是长视频本批分段：成功后自动接力发起下一段（第 2 段起未手动选首帧时，先抽上一段尾帧设为本段首帧，见下）；本批齐后自动合成完整视频节点并落对话通知；失败段置 blocked 并说明。
 
-```json
-{ "name": "模板名", "data": "{…board JSON 子集…}"}
-```
+### aiText
+文本生成（生成配置批量文本、提示词扩写等推理类小任务）。
 
-`data` 最长 2,000,000 字符；模板里的进行中任务全部重置。
+### batchGenerate
+生成配置节点批量生成：汇总上游文本与图片（上游图片经视觉分析并入批量提示词——这是配置节点的语义，与图生图真实图片输入不同），批量产出结果节点。
 
-### listTemplates — 列出模板（最新在前）
+### reverseImagePrompt
+图片反推提示词：视觉分析图片生成可复用提示词文本。
 
-```json
-{}
-```
+## 合成与抽帧
 
-### deleteTemplate — 按 id 删除模板
+### mergeVideos
+多段视频合成。入参为片段列表（2–12 段，每段节点 id + 标题；旧版 base64 字节入参仅作兼容、不得再用），可指定落点。服务端按 blobKey 直读各段资产，ffmpeg 归一化画幅/fps/音轨后 concat 转码成单个 mp4，产物落新视频节点并标注段数/总时长/顺序；原分段保留。**同一组片段重复调用返回已有合成节点（existing 标记），不重复合成、不重复记账。** 客户端禁止直连下载+回传字节。
 
-```json
-{ "id": 1}
-```
+### extractVideoFrame（后续新增）
+按指定时刻抽帧。入参含源视频节点 id、时刻秒数（首帧约 0.1 / 尾帧为时长前约 0.2 / 当前播放位置 / 自定义）、模式（落图片节点 / 抽尾帧续写）。服务端 ffmpeg 按时刻抽帧落图片节点（标题标注时刻）；续写模式同时建下一段视频节点、连线并把抽帧图设为其首帧（`refFirst`），提示词继承上一段并拼延续条款。长视频接力内部复用同一抽帧能力（privileged 通道按 blobKey + 时刻抽帧）。
 
-## 媒体
+## Agent
 
-### uploadMedia — 存一个上传文件，返回 URL
+### agentChat
+右侧 Agent 对话主入口。入参含消息、sessionId、激活 Skill id 列表（内置 + 自建，最多 5）、选中节点与 @引用。服务端：注入会话项目状态 + 画布上下文（节点清单/连线/进度）+ Skill 执行契约 → 规划返回 reply + 结构化动作数组 → 执行层查重后落节点/连线/整理/生成 → 成败回执落对话。确定性意图链在此分流：明确生图意图直达生图、找素材意图三路检索、长视频意图（>约 10 秒）注入长视频契约并走分段接力。文本成果默认只在 reply 完整给出，不落文本节点（明确要求除外）。
 
-```json
-{ "dataBase64": "…", "filename": "参考图.png", "mimeType": "image/png"}
-```
+## 用量与余额
 
-- `dataBase64` 最长 28,000,000 字符；用 `{"$file": "<path>"}` 传文件。
-- **必须存成公开的**：`put(..., {public: true})` + head 校验 + `getUrl(key, {public: true})`。存成私有的，画布外壳会拒绝加载，节点显示破图（真实踩过的坑）。
-- 节点存 `mediaBlobKey`；展示时走与动作相同的同源通道取回，转内存 object URL 再显示。
+### saveBalance / refreshBalance
+保存/刷新余额快照（周额度百分比、重置标签、额外额度）。无账号余额接口时只呈现可得快照 + 本画布用量估算，标注口径，不伪造总数。
 
-### refreshMediaUrl — 给一个 blob key 重发公开 URL
+## privileged 通道（服务端内部，非客户端动作）
 
-```json
-{ "key": "uploads/…png"}
-```
-
-## 媒体副本与预览（动作通道兜底）
-
-有些用户外壳拒绝直接加载 blob 文件（fetch、直连、刷新都失败），所以服务端另存一份媒体副本和小尺寸预览，加载器走动作通道取回。`media_copies` 表存完整副本，`media_previews` 表存预览。
-
-### storeMediaCopy — 给一个 blob key 存完整副本
-
-```json
-{ "key": "uploads/…png", "dataBase64": {"$file": "/path/to/file.png"}, "mimeType": "image/png"}
-```
-
-同时把 blob 重新存为公开的。给媒体副本不存在的老节点补副本用。
-
-### getMediaData — 按 blob key 取副本（分块）
-
-```json
-{ "key": "uploads/…png", "offset": 0, "limit": 1000000}
-→ { "dataBase64": "…本块…", "totalLength": 1234567 }
-```
-
-没有副本时 `dataBase64` 为 null。调用方按 `offset += chunk` 反复取，直到拼满 `totalLength`。加载器顺序：blob URL → 动作通道副本字节（`getMediaData`）→ 刷新 URL → 直连。
-
-### storeMediaPreview — 给一个 blob key 存小尺寸预览
-
-```json
-{ "key": "uploads/…png", "dataBase64": {"$file": "/path/to/preview.jpg"}, "mimeType": "image/jpeg"}
-```
-
-预览是下采样 JPEG（约 720px 宽；视频取一帧截图）。节点预览在用户外壳里走动作通道加载这个预览；没有预览时预览加载失败。
-
-### getMediaPreview — 按 blob key 取预览
-
-```json
-{ "key": "uploads/…png"}
-→ { "dataBase64": "…", "mimeType": "image/jpeg" }
-```
-
-没有预览时 `dataBase64` 为 null。
-
-### backfillMediaCopies — 补齐缺失的副本和预览
-
-```json
-{}
-```
-
-找出缺动作通道副本或小预览的媒体文件，逐个请主聊天的 Muse 从原文件补（完整副本走 `storeMediaCopy`，预览用 ffmpeg 截图 + `storeMediaPreview`）；全部齐了就是空操作。
-
-注意：审计探针能加载不代表用户的壳里能加载——修完必须让用户亲口确认，不要自己宣布修好了。
-
-## 生成：推送
-
-三个推送动作结构相同：把任务交给分离的 agent（`ctx.agent.spawnTask`），每个请求有去重 key；agent 生成后直接调 `complete*` 写回节点。**推送已在真实使用里验证**（2026-12-10：视频、图片推送都实际生成并写回）；每次推送在节点上存收据（任务 handle、时间、尝试次数），画布定期用 `checkGenerationPush` 查生成中节点的推送是否还活着，死了自动重推最多 3 次，节点上有手动「重新推送」；失败时节点回滚到已请求并显示错误，不静默改走轮询。**但生成任务的完成汇报不会回到主聊天**——主聊天的 Muse 只能去读画布才知道结果。
-
-### submitGenerationRequest — 推送视频生成请求
-
-```json
-{
-"canvasId": 1, "nodeId": "video-…", "genTaskId": "gen-…",
-"prompt": "……", "durationSec": 10, "aspectRatio": "9:16",
-"requestText": "……完整请求文本……",
-"requestedAt": "2026-12-09T07:33:15.519Z",
-"references": [
-{ "title": "角色三视图", "kind": "image", "blobKey": "uploads/…png", "mediaKey": "seed-sheet"}
-]
-}
-```
-
-- `references[].kind`：`image` | `genImage` | `video` | `audio` | `script` | `text` | `merge`；最多 20 个。
-- `durationSec` 1–60；`prompt` 最长 20,000 字符；`requestText` 最长 40,000 字符。
-- agent 的 `expectsAction` 是 `completeGenerationRequest`；生成约束写进任务消息：短视频工作流、原生 720p、每条请求最多 6 次生成。
-- 如果视频节点设置了首帧（`firstFrameNodeId`），请求文本里单独列「首帧参考图（首帧锁定）」段：首帧图作图生视频主图，第 1 帧必须与首帧图完全一致；提示词开头自动加锁定句；其他参考图只作辅助。另有 `checkGenerationPush` 动作：画布定期用它查生成中节点的推送是否还活着；`dead=true` 表示推送没到或已结束且未写回，客户端重推同一请求，不要无限等。
-
-### submitImageRequest — 推送生图请求
-
-```json
-{
-"canvasId": 1, "nodeId": "genimage-…", "genTaskId": "img-…",
-"prompt": "……", "aspectRatio": "auto",
-"requestText": "……", "requestedAt": "…",
-"references": [
-{ "nodeId": "image-…", "title": "原始参考图", "kind": "image",
-"blobKey": "uploads/…png", "mediaKey": null}
-]
-}
-```
-
-- 去重 key 形如 `canvas-img:…`；`expectsAction` 是 `completeImageRequest`。
-- 字段限制与视频推送相同；`references` 每项多一个 `nodeId`。
-
-### submitMergeRequest — 推送拼接请求
-
-```json
-{
-"canvasId": 1, "nodeId": "merge-…", "genTaskId": "gen-…",
-"requestText": "……", "requestedAt": "…",
-"totalDurationSec": 20.0,
-"clips": [
-{ "nodeId": "video-a", "title": "片段 A", "durationSec": 10.0,
-"blobKey": "uploads/…mp4", "mediaKey": null}
-]
-}
-```
-
-- `clips` 1–20 条；去重 key 形如 `canvas-merge:…`；`expectsAction` 是 `completeGenerationRequest`。
-- agent 用 ffmpeg 硬切拼接（无转场、无裁剪，统一为第一条的分辨率/帧率，AAC 48kHz，原生 720p）。
-
-## 生成：写回
-
-三个写回动作是链路的另一头：主聊天的 Muse 生成完成后调它们把成品写进节点。**视频写回已在生产环境验证通过；成片写回沙盒验证通过；生图写回动作已落地。**
-
-### completeGenerationRequest — 写回视频 / 成片
-
-```json
-{
-"canvasId": 1, "nodeId": "video-…", "genTaskId": "gen-…",
-"status": "done", // 或 "failed"
-"videoFile": { "$file": "/path/to/film.mp4"},
-"videoFilename": "成片.mp4",
-"videoMimeType": "video/mp4",
-"meta": "共2条·约20s", // 可选，最长 200 字符
-"error": "失败原因" // status=failed 时
-}
-```
-
-- 成功：节点 → 已完成 + AI 生成，旧版进 `versions`。
-- 失败：节点 → 生成失败 + 原因，可重试。
-- 已取消/被取代的任务 ID 写回会被拒绝。
-
-### completeImageRequest — 写回生图
-
-```json
-{
-"canvasId": 1, "nodeId": "genimage-…", "genTaskId": "img-…",
-"status": "done",
-"imageFile": { "$file": "/path/to/image.png"},
-"imageFilename": "新图.png",
-"imageMimeType": "image/png",
-"meta": "…",
-"error": "失败原因"
-}
-```
-
-- 成功：节点 → 已完成 + AI 生成，旧图进 `versions`；失败同上。
-
-## 手动兜底：请求文本格式
-
-推送未验证期间，节点上的「复制生成请求」是正式流程。请求文本必须包含：
-
-1. 任务 ID、画布名、节点名、时长/比例。
-2. 生成提示词（全文）。
-3. 上游输入清单（参考图标题、脚本全文）。
-4. **写回说明**：让 Muse 生成后调 `completeGenerationRequest` / `completeImageRequest` 写回，带上 `canvasId` / `nodeId` / `genTaskId`，而不是只发文件让用户自己上传。
-
-示例（视频生成，`[…]` 为占位）：
-
-```
-
-任务 ID：[gen-…]
-画布：[画布名]
-视频节点：[节点名]
-时长：10 秒 · 比例：9:16
-
-生成提示词：
-[提示词全文]
-
-参考图：[参考图节点标题]，保持角色外观、服装与参考图一致。
-
-上游输入：
-- 参考图[标题]（画布上的图片节点）
-- 脚本[标题]：[脚本全文]
-
-请用视频生成工具按上面的提示词生成这条视频。生成好后调用 completeGenerationRequest
-写回节点（canvasId=[…]，nodeId=[…]，genTaskId=[…]），不要只发文件让我自己上传。
-```
+- 按 blobKey 直读媒体字节、落本地参考图文件供生成工具引用。
+- ffmpeg：抽帧（按时刻）、海报帧、视频合成（归一化 + concat）、图片转存校验（magic 校验、有界 JPEG）。
+- 网络图片检索与预检下载（找素材用，标注出处，版权以来源页为准）。
+- 合成分块通道（begin/chunk/end 一类）：长视频自动合成与手动合成共用同一内核与直读资产通道，避免两套实现行为不一致。

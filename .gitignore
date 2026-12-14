@@ -19,7 +19,11 @@ Thumbs.db
 # User media staged for seeding (the repo must stay free of real media)
 seed-media/
 uploads/
+blobs/
 *.mp4
 *.mov
 *.wav
 *.mp3
+*.webp
+*.png
+*.jpg
