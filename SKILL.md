@@ -1,13 +1,13 @@
 ---
 name: "muse-video-canvas"
-description: "Four-zone AI video generation canvas in a Muse TypeScript Space: left tool modules, central infinite canvas with text/image/video/audio/config/group nodes, right AI agent panel with 15 builtin skills controlling the canvas, top usage/balance display. Real image-to-image references passed as image inputs in connection order, first/last-frame selection bound to reference-row node ids, long-video segment relay with automatic last-frame handoff, multi-clip merge, frame extraction with time picker and one-click last-frame continuation. Rebuild spec with hard-won fixes; generation spends account quota. Muse 空间里的四区视频生成画布：节点连线、Agent 控制画布、图生图真参考、首尾帧、长视频尾帧接力、多段合成、抽帧续写。复建规格，含真实使用修出来的硬规则。"
+description: "Four-zone AI video generation canvas in a Muse TypeScript Space: left tool modules, central infinite canvas with text/image/video/audio/config/group nodes, right AI agent panel with 15 builtin skills controlling the canvas, top usage/balance display. Real image-to-image references passed as image inputs in connection order, first/last-frame selection bound to reference-row node ids, long-video segment relay with automatic last-frame handoff, multi-clip merge, frame extraction with time picker and one-click last-frame continuation, tolerant project JSON import/export, and honest download/file-delivery fallbacks for restrictive WebViews. Rebuild spec with hard-won fixes; generation spends account quota. Muse 空间里的四区视频生成画布：节点连线、Agent 控制画布、图生图真参考、首尾帧、长视频尾帧接力、多段合成、抽帧续写、项目 JSON 导入导出与诚实下载兜底。复建规格，含真实使用修出来的硬规则。"
 ---
 
 # Muse 视频生成画布
 
 ## 这是什么
 
-一块在 Muse TypeScript Space 里运行的 AI 视频生成画布，规格对应已验证的 2026-12-14.2 版行为：
+一块在 Muse TypeScript Space 里运行的 AI 视频生成画布，规格更新到 2026-12-14.9 版行为与已知限制：
 
 - **四区布局**：左侧工具模块（新建节点、资产库、上传、视图控制）、中央无限画布、右侧 AI Agent 面板、顶部项目名 + 用量/余额胶囊。
 - **6 类节点**：文本、图片、视频、音频、生成配置、分组；节点常态只显示缩略图，单选才展开编辑面板；从输出口拖连线到空白弹出「创建下一个节点」菜单，按源类型给下游选项并自动连线继承上游。
@@ -23,6 +23,7 @@ description: "Four-zone AI video generation canvas in a Muse TypeScript Space: l
 - **首帧不是像素锁定**：首帧参考图真实传入生成，但模型仍可能轻微重演或漂移；它是锁脸/锁构图最强的手段，不是保证。切镜换场景时不要硬接尾帧。
 - **播放通道**：某些 WebView（尤其移动端壳）里 blob 直连地址播不了视频、偶发取不到图。播放必须走服务端分块取字节、客户端拼 Blob 的通道，图片要有重试 + 同通道兜底。沙箱/桌面浏览器测通不等于用户设备测通，交付时要请用户在自己设备上确认播放。
 - **响应可能丢**：动作通道偶发「无法确认结果」——服务端可能已经成功、只是响应丢了。凡是会落节点的写操作（合成、生成），客户端在未确认时必须先向服务端核实画布真实状态再下结论，绝不直接报失败。
+- **下载与聊天投递有限制**：某些桌面壳会静默丢弃 `blob:` 下载、拦截站内资产地址导航、拒绝 `fetch(objectUrl)`，页面直接触发下载也可能不落盘；截至 14.9，页面保存到本地尚未在真实用户设备验证成功。Space 也没有直达主聊天的投递通道，后台任务完成或服务端备好文件都不等于已发进聊天。UI 必须如实显示状态，并提供复制、图片预览右键存储、服务端备文件后由主聊天 agent 取回发送等确定出口，绝不假报「已下载/已发送」。
 
 ## 什么时候用这个 skill
 
@@ -33,9 +34,9 @@ description: "Four-zone AI video generation canvas in a Muse TypeScript Space: l
 
 - **运行时**：Muse TypeScript Space。React 客户端（单文件量级的大组件即可）+ 服务端 actions（`defineAction` + zod schema）+ Drizzle/SQLite + blob 媒体存储。
 - **平台能力**：`ctx.inference.complete`（Agent 规划与结构化动作）、`ctx.tool.generate_media`（文生图，纯文本输入）、`ctx.agent.spawnTask`（派后台 Agent 做视频生成与带参考图的图生图，经写回动作落节点）、privileged 通道（ffmpeg 抽帧/合成、按 blobKey 直读媒体字节、本地参考图文件）。
-- **数据**：4 张表 `projects / chat_messages / usage_log / balance_snapshot`；画布状态（节点、连线、预设、Skill、素材候选、会话状态、长视频进度）整包存 `projects.canvas_json`，媒体只存 blobKey。详见 `references/data-model.md`。
-- **动作**：19 个原始动作 + 后续新增（图片写回、抽帧）。详见 `references/action-contracts.md`。
-- **版本戳**：顶栏显示构建版本（如 `2026-12-14.2`），用户报问题时先确认他页面上的版本，避免拿新版代码解释旧版现象。
+- **数据**：核心 4 张表 `projects / chat_messages / usage_log / balance_snapshot`，14.8 起另有 `file_deliveries` 记录备文件状态；画布状态（节点、连线、预设、Skill、素材候选、会话状态、长视频进度）整包存 `projects.canvas_json`，媒体只存 blobKey。详见 `references/data-model.md`。
+- **动作**：19 个原始动作 + 后续新增（图片写回、抽帧、独立改名、下载地址准备、备文件与状态查询等；14.9 清单共 26 个）。详见 `references/action-contracts.md`。
+- **版本戳**：顶栏显示构建版本（如 `2026-12-14.9`），用户报问题时先确认他页面上的版本，避免拿新版代码解释旧版现象。
 
 ## 节点与交互要点
 
@@ -45,7 +46,7 @@ description: "Four-zone AI video generation canvas in a Muse TypeScript Space: l
 - **多选与批量条**：选择/抓手双模式，框选 + Shift 追加；批量条含合成（2–12 段视频）、多图参考、复制、分组、删除、取消。合成入口只在多选后出现，单选时不可见——用户找不到合成时先想起这条。
 - **整理画布**：按连线关系从左到右分层布局（分组为整体单元、连通分量分块、最长路径定列、重心排序减交叉），不是网格排布；客户端与服务端同一算法，Ctrl+Z 可撤销。
 - **浮层**：全局统一「点外关闭、Esc 关闭、同时只开一个」。
-- **多项目**：新建/切换/删除、导入导出 JSON；资产库=本项目媒体节点聚合，点击重新添加；旧类型节点打开时自动过滤。
+- **多项目**：新建/切换/删除、独立改名、导入导出 JSON；改名只改项目名，不保存整包画布、不递增画布版本，失败自动重试并显示原因，顶部失败状态可点重试；导出走下载弹窗并保留复制 JSON，导入支持文件选择与粘贴 JSON，旧版/缺字段数据先容错修复、补默认值、过滤坏节点与坏连线，不要整包拒绝。资产库=本项目媒体节点聚合，点击重新添加；旧类型节点打开时自动过滤。
 
 ## Agent 面板
 
@@ -96,6 +97,15 @@ description: "Four-zone AI video generation canvas in a Muse TypeScript Space: l
 - 对象 URL 缓存**图片与视频分开**（如图片 24、视频 3），正在显示/播放的媒体 pin 住不许淘汰；报错先分辨「被淘汰」与「真解码失败」（真失败带 MediaError 码），拼装后做文件头魔数校验。共用小缓存会把正在播放的视频挤掉并误报解码失败。
 - 播放器只用一套控制：原生 controls 拥有播放/暂停/拖动，**不要**再给 `<video>` 叠自定义 click toggle（双重 toggle 互相抵消，点播放没用、拖进度条才播）。未展开节点的中央播放图标必须是真按钮；加载中保留大播放按钮与进度。
 
+### 下载、导出与文件交付
+
+- 图片、视频、音频与导出 JSON 共用同一套下载弹窗逻辑；点击后立即弹窗并显示取数进度、文件名、大小与真实状态，不要静默无反应。媒体字节经 `getMediaChunk` 分块通道取回并直接保留 Blob 本体，禁止再用 `fetch(objectUrl)` 把 Blob 绕回来——某些 WebView 会以 `Load failed` 拒绝。通道失败自动重试，断点续传只补缺块。
+- **下载弹窗不要放任何导航链接**。`blob:` 地址的 anchor download 可能被桌面壳静默丢弃；站内资产地址同页打开会被壳当页面导航带到「无法加载此空间」，新标签打开同样可能被拦截。站内资产地址只能作图片/视频预览的 `src`，绝不能作下载链接，也不要在文件准备好时程序化自动触发导航。
+- 「保存到本地」与「分享」必须拆开。`navigator.share` 在 Mac 分享面板里没有存文件选项，不能冒充保存；分享按钮只在分享面板确实能存文件的设备（如 iPhone/iPad）显示。保存可依次尝试保存选择器与本地触发下载，但截至 14.9 仍未在真实用户设备验证落盘，UI 文案不得写成已解决。
+- 给确定出口：导出 JSON 保留「复制 JSON」；图片弹窗显示原图预览，支持右键「存储图像」/长按保存，并提供「复制图片」（转 PNG 进剪贴板）；视频弹窗可显示预览，但不要承诺右键菜单一定提供存储选项。
+- **Space 没有直达主聊天的投递通道**。后台任务附件到不了主聊天，定时投递也可能因无聊天归属被平台拒绝；任务标记完成、服务端备好文件、状态接口返回某个中间状态，都不是聊天送达证据。没有真实送达证据时绝不显示「已发送」，也不要把「已触发下载」写成「已下载」。
+- 已验证的聊天交付兜底是 agent 拉取：服务端先整份备好文件并校验大小、登记状态，弹窗如实提示用户回主聊天索取；主聊天 agent 再经 `getState` 定位节点、经 `getMediaChunk` 分块取回、组装并校验字节数/时长后在聊天发附件。不要声称画布能直接把文件发进聊天。
+
 ### 提示词编辑框
 
 - 高亮背板 + 透明 textarea 方案必须对齐：背板宽度按 textarea 实际 `clientWidth`（扣滚动条）同步，@标签只加背景色、不加 padding 撑宽文本，两层同字体同换行规则。否则可见文字与光标位置越往后错得越多，删字删错字。
@@ -118,6 +128,13 @@ description: "Four-zone AI video generation canvas in a Muse TypeScript Space: l
 | 合成片播放加载超时 | 分块太粗/串行/固定总超时；1MB×3 并行 + 进度感知停滞 + 断点续传 |
 | 续写接点画面跳变 | 抽的是开头帧不是尾帧；用抽尾帧续写/长视频尾帧接力 |
 | 提示词删字删错位 | 高亮背板与 textarea 宽度未同步滚动条 |
+| 点下载没反应、下载文件夹没有文件 | `blob:` 下载被壳静默丢弃或页面触发被拦截；弹窗不得放导航链接，给复制/预览右键/agent 聊天交付出口，并在用户设备核实落盘 |
+| 点下载跳到「无法加载此空间」 | 站内资产地址被壳当页面导航；同页与新标签都可能中招，资产地址只能作预览 `src` |
+| 下载报 Load failed | 多半在 `fetch(objectUrl)`；直接保留分块取回的 Blob 本体，零 fetch 取字节 |
+| 点保存变系统分享、存不了文件 | 保存误走 `navigator.share`；保存与分享拆开，Mac 隐藏分享保存入口 |
+| 改项目名保存失败 | 改名被整画布保存通道拖累；独立改名动作 + 自动重试 + 失败原因与手动重试 |
+| 导出/导入 JSON 不能用 | 导出走无导航下载弹窗并保留复制；导入给文件选择 + 粘贴，并容错修复旧版/缺字段/坏节点坏连线 |
+| 弹窗说已发送、聊天却没有文件 | Space 无直达主聊天通道；禁止假报，服务端备文件后由主聊天 agent 取回发送 |
 
 完整教训见 `references/lessons-and-fixes.md`。
 
@@ -126,4 +143,4 @@ description: "Four-zone AI video generation canvas in a Muse TypeScript Space: l
 - 本规格依赖 Muse TypeScript Space 运行时与平台生成能力；脱离该运行时，生成、Agent、合成、播放通道都无法运行。
 - 视频原生上限 720p；单段约 10 秒；长视频单批约 60 秒分批推进。
 - 生成消耗额度且耗时；复建验收时不要为了测试无节制真实生成，先用沙箱与只读巡检验证结构与逻辑，真实生成只跑最小验证并事先说明消耗。
-- 审计/探针通过不等于用户设备通过：播放、加载、光标类问题最终以用户设备确认为准。
+- 审计/探针通过不等于用户设备通过：播放、加载、光标、下载落盘类问题最终以用户设备确认为准。截至 14.9，页面「保存到本地」仍未在真实用户设备验证成功；不要把弹窗出现、触发下载或服务端备好文件当作已落盘/已送达。
